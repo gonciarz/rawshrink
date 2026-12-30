@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE pkgmetadata SYSTEM "https://www.gentoo.org/dtd/metadata.dtd">
+<pkgmetadata>
+	<!-- maintainer-needed -->
+	<longdescription lang="en">
+		Repacks Nikon NEF and DNG raw files as DNG 1.7.1 with JPEG XL compressed sensor data,
+		proves that nothing was lost and restores the original format.
+	</longdescription>
+	<upstream>
+		<remote-id type="github">gonciarz/rawshrink</remote-id>
+	</upstream>
+</pkgmetadata>

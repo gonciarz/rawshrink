@@ -1,0 +1,38 @@
+From a648e3ff6ecc58eb8868e650f4aa09b5c52d9341 Mon Sep 17 00:00:00 2001
+From: Robert Gonciarz <gonciarz@gmail.com>
+Date: Sun, 27 Dec 2026 01:39:20 +0100
+Subject: [PATCH] DNG ColorMatrix: use the same precision in parse_tiff_ifd as
+ elsewhere
+
+The same color matrix gives a slightly different rgb_cam, depending on
+where it comes from. adobe_coeff() and the two-illuminant code in
+identify() start from float values. parse_tiff_ifd() keeps the
+unrounded double from getreal(), and that result is used for a DNG with
+only one ColorMatrix.
+
+Round to float there as well, so that all three give the same matrix.
+The difference is about 3e-8, but it can change the direction AHD picks:
+on a D300s file single output values differed by up to 1536 of 65535.
+With the other interpolation methods it was at most 1.
+
+---
+ src/metadata/tiff.cpp | 3 +--
+ 1 file changed, 1 insertion(+), 2 deletions(-)
+
+diff --git a/src/metadata/tiff.cpp b/src/metadata/tiff.cpp
+index f1766ff..99ae042 100644
+--- a/src/metadata/tiff.cpp
++++ b/src/metadata/tiff.cpp
+@@ -1500,8 +1500,7 @@ int LibRaw::parse_tiff_ifd(INT64 base)
+       }
+       FORC(chan) for (j = 0; j < 3; j++)
+       {
+-		  cm[c][j] = getreal(type);
+-		  tiff_ifd[ifd].dng_color[i].colormatrix[c][j] = float(cm[c][j]);
++		  cm[c][j] = tiff_ifd[ifd].dng_color[i].colormatrix[c][j] = float(getreal(type));
+       }
+       use_cm = 1;
+     }
+-- 
+2.56.1
+
