@@ -1,0 +1,153 @@
+# Programs for Linux, macOS and Windows that need nothing installed.
+# A tag vVERSION makes a draft release with them; started by hand, they are only kept as artifacts of the run.
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  RUST: 1.99.1
+
+jobs:
+  build:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: linux-amd64, runner: ubuntu-24.04, target: x86_64-unknown-linux-gnu }
+          - { name: linux-arm64, runner: ubuntu-24.04-arm, target: aarch64-unknown-linux-gnu }
+          - { name: macos-arm64, runner: macos-15, target: aarch64-apple-darwin }
+          - { name: windows-amd64, runner: windows-2022, target: x86_64-pc-windows-msvc }
+          - { name: windows-arm64, runner: windows-11-arm, target: aarch64-pc-windows-msvc }
+    defaults:
+      run:
+        shell: bash
+    env:
+      TARGET: ${{ matrix.target }}
+      # Puts the C and C++ libraries into the program on Linux and Windows; no effect on macOS
+      RUSTFLAGS: -C target-feature=+crt-static
+      MACOSX_DEPLOYMENT_TARGET: "11.0"
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Version
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          if [ "$GITHUB_REF_TYPE" = tag ] && [ "$GITHUB_REF_NAME" != "v$version" ]; then
+            echo "::error::tag $GITHUB_REF_NAME, but Cargo.toml says $version"
+            exit 1
+          fi
+          echo "PACKAGE=rawshrink-$version-${{ matrix.name }}" >> "$GITHUB_ENV"
+
+      - name: Rust
+        run: |
+          rustup toolchain install "$RUST" --profile minimal --target "$TARGET"
+          rustup default "$RUST"
+
+      # Always with --target: without it, RUSTFLAGS would also apply to build scripts
+      - name: Tests
+        run: cargo test --release --locked --target "$TARGET"
+
+      - name: Build
+        run: |
+          cargo build --release --locked --target "$TARGET"
+          exe=target/$TARGET/release/rawshrink
+          if [ "$RUNNER_OS" = Windows ]; then exe=$exe.exe; fi
+          mkdir -p "dist-ci/$PACKAGE/docs"
+          cp "$exe" COPYING README.md THIRD_PARTY_NOTICES.md "dist-ci/$PACKAGE/"
+          cp docs/*.md "dist-ci/$PACKAGE/docs/"
+          exe=$PWD/dist-ci/$PACKAGE/$(basename "$exe")
+          # cmd and PowerShell don't know the paths of Git Bash
+          if [ "$RUNNER_OS" = Windows ]; then exe=$(cygpath -w "$exe"); fi
+          echo "EXE=$exe" >> "$GITHUB_ENV"
+
+      - name: Needs no other libraries (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          readelf -d "$EXE" > libraries.txt
+          if grep NEEDED libraries.txt; then exit 1; fi
+
+      - name: Needs only the system's libraries (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          otool -L "$EXE" | tee libraries.txt
+          if tail -n +2 libraries.txt | grep -vE '^[[:space:]]+(/usr/lib/|/System/Library/)'; then exit 1; fi
+
+      - name: Needs no Visual C++ runtime (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath
+          $arch = if ($env:RUNNER_ARCH -eq "ARM64") { "arm64" } else { "x64" }
+          $dumpbin = Get-ChildItem "$vs\VC\Tools\MSVC\*\bin\Host$arch\$arch\dumpbin.exe" | Select-Object -First 1
+          if (-not $dumpbin) { throw "dumpbin not found" }
+          $libraries = & $dumpbin.FullName /nologo /dependents $env:EXE
+          if ($LASTEXITCODE -ne 0) { throw "dumpbin failed" }
+          $libraries
+          if ($libraries -match 'vcruntime|msvcp|ucrtbase|api-ms-win-crt|libomp') { throw "not static" }
+
+      # The checksum has to be the same on every system
+      - name: Try it on a photo
+        run: |
+          mkdir try && cd try
+          cp ../tests/d300s.nef photo.nef
+          chmod a-w photo.nef
+          "$EXE" lossless photo.nef small.dng
+          "$EXE" restore small.dng back.nef
+          "$EXE" compare photo.nef small.dng
+          "$EXE" compare photo.nef back.nef
+          "$EXE" lossy photo.nef lossy.dng
+          "$EXE" checksum photo.nef small.dng back.nef | tee checksums.txt
+          [ "$(grep -c ^d758e44bcdce3fe0d7ac359f1b0339da41eff1deb9fa1738b012e48e873ad056 checksums.txt)" = 3 ]
+          "$EXE" checksum lossy.dng
+
+      - name: Wildcards (Windows)
+        if: runner.os == 'Windows'
+        shell: cmd
+        run: |
+          cd try
+          "%EXE%" checksum *.nef > wildcard.txt || exit /b 1
+          type wildcard.txt
+          findstr /c:"photo.nef" wildcard.txt || exit /b 1
+          findstr /c:"back.nef" wildcard.txt || exit /b 1
+
+      - name: Pack
+        run: |
+          cd dist-ci
+          tar -cf - "$PACKAGE" | zstd -19 -o "$PACKAGE.tar.zst"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.name }}
+          path: dist-ci/*.tar.zst
+          if-no-files-found: error
+
+  release:
+    if: github.ref_type == 'tag'
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: files
+          merge-multiple: true
+
+      - name: Draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          cd files
+          sha256sum rawshrink-* > SHA256SUMS
+          cat SHA256SUMS
+          gh release create "$GITHUB_REF_NAME" --draft --verify-tag --title "rawshrink ${GITHUB_REF_NAME#v}" --generate-notes ./*

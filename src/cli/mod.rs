@@ -3,6 +3,7 @@
 mod args;
 mod commands;
 mod files;
+mod wildcard;
 
 use std::path::Path;
 
@@ -37,6 +38,9 @@ pub fn run(args: &[String]) -> Result<bool> {
         ["checksum", ref files @ ..] if files.iter().any(|f| *f != "--prove") => {
             let prove = files.contains(&"--prove");
             let files: Vec<&str> = files.iter().copied().filter(|f| *f != "--prove").collect();
+            no_options(&files)?;
+            let files = wildcard::expand(&files)?;
+            let files: Vec<&str> = files.iter().map(String::as_str).collect();
             let mut good = true;
             each(&files, |f| {
                 good &= commands::checksum(f, prove)?;
@@ -52,7 +56,6 @@ pub fn run(args: &[String]) -> Result<bool> {
 
 /// Run `job` for every file and go on after errors, which are reported and give an error at the end
 fn each(files: &[&str], mut job: impl FnMut(&str) -> Result<()>) -> Result<()> {
-    no_options(files)?;
     let mut failed = 0;
     for f in files {
         if let Err(e) = job(f) {
